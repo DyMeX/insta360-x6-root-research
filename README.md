@@ -30,6 +30,9 @@ proves nothing. Any opcode-probing work has to account for that (see
   non-standard CRC-32, ECDH handshake) over Wi-Fi/USB. `python3 ucd2.py` self-tests
   the CRC against a captured frame. Deliberately carries no remote-control command
   catalogue - this is a research transport, not a remote.
+- **[tools/identity.py](tools/identity.py)** - the "hello camera" baseline: handshake and
+  read the real serial / firmware / model via GET_OPTIONS. If this works, your transport and
+  CRC are correct. Read-only.
 - **[tools/factory_probe.py](tools/factory_probe.py)** - sends only read-only factory
   opcodes plus a control group of nonexistent opcodes, so you can see the 200/empty
   fallback for yourself. Never sends a destructive opcode, never uploads or runs a
@@ -38,7 +41,8 @@ proves nothing. Any opcode-probing work has to account for that (see
 ```bash
 python3 tools/ucd2.py                     # CRC self-test, no camera
 # join your machine to the camera's Wi-Fi AP (192.168.42.1), then:
-python3 tools/factory_probe.py
+python3 tools/identity.py                 # confirm the transport works
+python3 tools/factory_probe.py            # see the 200/empty fallback
 ```
 
 ## Scope and ethics

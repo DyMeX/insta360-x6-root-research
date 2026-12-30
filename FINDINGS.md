@@ -40,6 +40,27 @@ the root: the key never leaves the camera.
 
 ## 3. Factory-command protocol (UCD2) - the main remote vector, closed
 
+### Establishing a session (known-good baseline)
+
+Before any probing, confirm the transport works. Over Wi-Fi TCP 6666 (or the identical USB
+PHONE_CTL bulk channel):
+
+1. **ECDH capability handshake:** send opcode `0xF0` (capability query), then `0xF1` with
+   body `08 01` (key-exchange stub). The camera answers both. This is enough for plain,
+   unencrypted control; the encrypted path with a real P-256 key exchange is only needed by
+   the official client.
+2. **Identity read (the one request that returns real content):** `GET_OPTIONS` (`0x08`)
+   with field mask `08 0f 08 1e 08 30` (fields 15 serial, 30 firmware, 48 model). The reply
+   carries the real serial, `v1.3.59`, `Insta360 X6`. If you get this back, your framing and
+   CRC are correct. See [tools/identity.py](tools/identity.py).
+3. **Authorization (optional, persistent):** `CHECK_AUTHORIZATION` / `REQUEST_AUTHORIZATION`
+   registers a client id; the first time the user approves on the camera screen, and the
+   grant then persists across reconnects for the same id (no re-prompt). Authorization did
+   not unlock any extra commands (see below), so it is not needed for factory probing, but
+   it is how a real session is set up.
+
+### The factory command set
+
 The camera's UCD2 protocol defines a full `FACTORY_COMMAND_*` range (12288-12378): an ATE
 (automated-test-equipment / factory bench) command set. Only a minority of the ~90 codes
 are reachable from normal tooling; the rest exist in the protocol but are never exercised
@@ -193,6 +214,23 @@ either get a serial console or enter EDL 9008. Blockers: no public, device-match
 **Firehose loader** has leaked (generic `bkerler/edl` needs one), and no X6 teardown with a
 board photo/test-point map is published. This carries real risk to the camera and is not
 pursued in this repository.
+
+## 9. How the X6 compares to X5 and Link
+
+Why the X6 is harder than its siblings, and why their methods do not carry over:
+
+| Vector | X5 | Insta360 Link | X6 (1.3.59) |
+|---|---|---|---|
+| SoC | older | Ambarella | Qualcomm 4nm, A/B slots, secure boot |
+| SD-card boot hook (`init.d` runs `bootup.sh` as root) | works | - | removed / absent |
+| USB vendor control transfers (arbitrary file R/W) | - | yes (CS4 write / CS5 read, unauthenticated) | not implemented (all STALL) |
+| Factory-mode gate | - | file `is_factory_mode` enables the set | file-gate ignored; factory set appears compiled out |
+| Debug / root port 23456 | - | - | only on factory 0.8.825, first-boot, pre-activation |
+| Firmware | - | - | encrypted per-download, no client-side decryption |
+
+The pattern: every shared-codebase shortcut that works on an older or lower-end Insta360
+camera has been closed, removed, or compiled out on the X6's Qualcomm build. What is left is
+the hardware path (section 8).
 
 ## Open threads (if you want to push further)
 
