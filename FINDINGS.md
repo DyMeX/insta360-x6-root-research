@@ -129,6 +129,13 @@ TCP it is a single UCD2 frame (no fragmentation), bounded only by the declared l
 (≤ ~1 MiB). Firmware OTA is a separate two-step mechanism (ask for a write path, then
 upload), not this. The JSON/cmd format itself is unknown and no public sample exists.
 
+**The OTA/file command range is absent too (live-confirmed, authorized session).** The same
+200/empty fallback was seen for `GET_FIRMWARE_VERSIONS` (242), `PREPARE_OTA_UPLOAD_PATH`
+(235, which returned no `OTA_PREPARE_UPLOAD_PATH_DONE` notification) and
+`PHONE_COMMAND_UPLOAD_FILE` (80), each indistinguishable from a nonexistent control opcode.
+An authorized session (`CHECK_AUTHORIZATION` status 0, persistent across reconnects) made no
+difference. So the OTA/file opcode range is as absent from this build as the factory set.
+
 ## 4. USB
 
 `idVendor 0x2E1A` (Insta360). Two modes, both carrying nothing new toward root:
@@ -159,7 +166,16 @@ The camera's own AP is `192.168.42.1`. Open ports: **80** (OSC HTTP), **6666** (
 
 - **Port 80 - OSC** (`/osc/info`, `/osc/state`, `/osc/commands/execute`, ...): standard
   spherical-camera API, works when the phone app is not connected. Useful for control, not
-  for root.
+  for root. Command fuzzing has a real oracle here (an unknown command returns
+  `{"error":{"code":"unknownCommand"}}`, an implemented one a different error): only the
+  stock commands exist (e.g. `camera.getOptions`, `camera.listFiles` return
+  `missingParameter`); every guessed Insta360 vendor command (`camera._getFileUrl`,
+  `camera._exportLog`, `camera._getLog`, `camera._getFactoryMode`, `camera._getCameraInfo`,
+  ~30 more) returns `unknownCommand`. No hidden vendor command surface.
+- **`/upload_camera_file`** is referenced in the app code but the X6's web server returns
+  **404** for it (same as any nonexistent path) - not served on this model/firmware.
+- **UDP:** no response on mDNS (5353), SSDP (1900), 6666/udp, DNS or NTP - no extra
+  service-discovery surface (TCP-only: 80, 6666, 61234).
 - **Port 61234 - nginx 1.24.0 over TLS**, self-signed cert `CN=192.168.43.1, O=Insta360,
   C=CN` (no SAN extension). ALPN http/1.x only. `/` returns **204 to every method**
   (a health-check); ~50 guessed paths (`/api`, `/factory`, `/debug`, `/ota`, `/recovery`,
@@ -167,17 +183,24 @@ The camera's own AP is `192.168.42.1`. Open ports: **80** (OSC HTTP), **6666** (
   end** - zero surface beyond the 204 on `/`.
 - **`/upload_fw` on port 80** is the firmware-upload endpoint (clients POST the still-
   encrypted `.bin` as `multipart/form-data`). It returns **401 Unauthorized to GET, HEAD and
-  POST alike** (a tiny bogus POST body was rejected at the auth stage, before any upload
-  handling - so it is safe to probe). No `WWW-Authenticate` header → not plain Basic auth,
-  some custom 401. No known way to authorize.
-- **Curiosity (the "privileged window"):** right after a fresh Wi-Fi association,
-  `/upload_fw` is 401; it flips to 404 **the instant the first real control command hits any
-  channel** - one OSC command (`POST /osc/commands/execute`) or even just the UCD2 ECDH
-  handshake on 6666 closes it (reproduced many times). Plain waiting and port scans do not
-  close it. So there is a session state "no control command yet" distinct from the normal
-  consumer state; normal clients, which always handshake at startup, presumably never sit in
-  this window. Even inside the window `/upload_fw` is still 401 without credentials, so the
-  window alone gives no entry.
+  POST alike** (a tiny bogus POST body is rejected at the auth stage, before any upload
+  handling - so it is safe to probe). There is **no `WWW-Authenticate` header**, so it is not
+  Basic auth - most likely an nginx `auth_request` subrequest to an internal handler that
+  decides. No header, method or path trick passes it: tested (all 401) `Authorization: Basic`,
+  `Bearer`, `X-Forwarded-For: 127.0.0.1`, `X-Real-IP`, `Cookie`, `Referer`, `User-Agent`,
+  `?token=`, trailing slash, double slash, `%75pload_fw`, `/./upload_fw`, case change, PUT,
+  OPTIONS, HEAD. The decision is made camera-side by code we cannot see; passing it would
+  require capturing what the official app actually sends during a real upload.
+- **The "privileged window":** right after a fresh Wi-Fi association `/upload_fw` is 401; it
+  flips to **404 the instant the first real control command hits any channel** - one OSC
+  `POST /osc/commands/execute`, or even just the UCD2 ECDH handshake on 6666, closes it
+  (reproduced repeatedly, including hitting `/upload_fw` as the literal first packet: 401 on a
+  fresh association, 404 once any control command has run). Plain waiting, port scans and
+  repeated `/upload_fw` requests do not close it. This is the paradox: a control command both
+  "arms" nothing useful and removes the endpoint, so even the official app does not reach
+  `/upload_fw` by issuing an ordinary command first - it must send something the internal auth
+  handler accepts, which is not observable without real-app traffic. Even inside the open
+  window `/upload_fw` stays 401 without that, so the window alone is no entry.
 
 ## 6. SD-card boot hook - ineffective on X6
 
@@ -240,6 +263,10 @@ the hardware path (section 8).
 - Obtain a real ATE script sample (the `SCRIPT_JSON_UPLOAD`/`CMD_UPLOAD` format) to test the
   script engine on the X6 - unknown risk; §3 suggests the whole factory set may be compiled
   out of this build anyway.
+- Capture a real firmware upload from the official app on a rooted phone (not an emulator,
+  which stalls on the camera's hardware-specific native AI libs) to learn what satisfies the
+  `/upload_fw` 401 - that internal auth is the one thing blocking the only live, protected
+  endpoint, and it is not readable statically from the app.
 - A leak-free teardown: a board photo identifying the exact Qualcomm SoC and the UART/EDL
   pads would unblock the hardware path for the community.
 - Watch `OpenX6/OpenX6` for any downgrade-to-1.3.59 support or a community firmware source.
